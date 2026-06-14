@@ -1,0 +1,12 @@
+# Dependances
+node_modules/
+
+# Variables d'environnement (identifiants PostgreSQL) — NE JAMAIS commiter
+.env
+
+# Logs
+*.log
+npm-debug.log*
+
+# Systeme
+.DS_Store
