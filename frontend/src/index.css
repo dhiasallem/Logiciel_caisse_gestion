@@ -1,0 +1,162 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Segoe UI', Arial, sans-serif;
+  background-color: #f0f2f5;
+  color: #1a1a2e;
+  -webkit-font-smoothing: antialiased;
+}
+
+input:focus {
+  border-color: #0d1635 !important;
+  box-shadow: 0 0 0 2px rgba(13, 22, 53, 0.15);
+  outline: none;
+}
+
+button:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* =============================================
+   KEYFRAMES
+   ============================================= */
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes cardEntree {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0)   scale(1); }
+}
+
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(14px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes slideDown {
+  from { opacity: 0; transform: translateY(-10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes popIn {
+  0%   { opacity: 0; transform: scale(0.82); }
+  65%  { transform: scale(1.04); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20%       { transform: translateX(-5px); }
+  40%       { transform: translateX(5px); }
+  60%       { transform: translateX(-3px); }
+  80%       { transform: translateX(3px); }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.65; }
+}
+
+@keyframes scanLine {
+  0%   { top: 20%; }
+  50%  { top: 75%; }
+  100% { top: 20%; }
+}
+
+@keyframes shimmerGold {
+  0%, 100% { text-shadow: 0 0 0px transparent; }
+  50%       { text-shadow: 0 0 10px rgba(201, 168, 76, 0.5); }
+}
+
+/* =============================================
+   CLASSES D'ANIMATION
+   ============================================= */
+
+.anim-fade-in  { animation: fadeIn      0.32s ease both; }
+.anim-card     { animation: cardEntree  0.35s ease both; }
+.anim-slide-right { animation: slideInRight 0.25s ease both; }
+.anim-slide-down  { animation: slideDown   0.28s ease both; }
+.anim-pop      { animation: popIn       0.38s cubic-bezier(0.34, 1.4, 0.64, 1) both; }
+.anim-shake    { animation: shake       0.4s ease both; }
+.anim-pulse    { animation: pulse       1.6s ease-in-out infinite; }
+.logo-ons      { animation: shimmerGold 3s ease-in-out infinite; }
+
+/* Délais de stagger pour les cartes produit */
+.s1  { animation-delay: 0.04s; }
+.s2  { animation-delay: 0.08s; }
+.s3  { animation-delay: 0.12s; }
+.s4  { animation-delay: 0.16s; }
+.s5  { animation-delay: 0.20s; }
+.s6  { animation-delay: 0.24s; }
+.s7  { animation-delay: 0.28s; }
+.s8  { animation-delay: 0.32s; }
+.s9  { animation-delay: 0.36s; }
+.s10 { animation-delay: 0.40s; }
+
+/* =============================================
+   CARTES PRODUIT
+   ============================================= */
+
+.carte-produit {
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.carte-produit:hover:not(.en-rupture) {
+  transform: translateY(-5px) scale(1.01);
+  box-shadow: 0 12px 30px rgba(13, 22, 53, 0.16) !important;
+  border-color: #0d1635 !important;
+}
+
+.carte-produit:active:not(.en-rupture) {
+  transform: translateY(-2px) scale(0.99);
+  transition-duration: 0.08s;
+}
+
+.carte-produit.en-panier {
+  border-color: #27ae60 !important;
+  box-shadow: 0 0 0 2px rgba(39, 174, 96, 0.2) !important;
+}
+
+.carte-produit.en-rupture {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* =============================================
+   BOUTONS — feedback au clic
+   ============================================= */
+
+button:not(:disabled):active {
+  transform: scale(0.96);
+  transition: transform 0.08s ease;
+}
+
+/* =============================================
+   IMPRESSION
+   ============================================= */
+
+@media print {
+  body * { visibility: hidden; }
+  .zone-impression,
+  .zone-impression * { visibility: visible; }
+  .zone-impression {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%;
+    background: #fff;
+    padding: 0;
+  }
+}
