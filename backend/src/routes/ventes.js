@@ -1,7 +1,14 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
+import { traduitErreur } from '../utils/erreurPg.js';
 
 const router = Router();
+
+async function genererNumeroFacture(client) {
+  const { rows } = await client.query("SELECT nextval('facture_numero_seq') AS n");
+  const n = String(rows[0].n).padStart(4, '0');
+  return `F-${new Date().getFullYear()}-${n}`;
+}
 
 /*
  * POST /api/ventes
@@ -21,7 +28,7 @@ const router = Router();
  * le stock et les mouvements restent toujours coherents.
  */
 router.post('/', async (req, res) => {
-  const { user_id, client_id = null, a_credit = false, lignes } = req.body;
+  const { user_id, client_id = null, a_credit = false, lignes, remise = 0 } = req.body;
 
   // Validations de base
   if (!user_id || !Array.isArray(lignes) || lignes.length === 0) {
@@ -30,20 +37,23 @@ router.post('/', async (req, res) => {
   if (a_credit && !client_id) {
     return res.status(400).json({ erreur: 'Une vente a credit doit etre rattachee a un client.' });
   }
+  if (remise < 0 || remise > 100) {
+    return res.status(400).json({ erreur: 'La remise doit être comprise entre 0 et 100 %.' });
+  }
 
   const client = await pool.connect(); // un client dedie pour la transaction
   try {
     await client.query('BEGIN');
 
-    const numero = 'F-' + new Date().getFullYear() + '-' + Date.now();
+    const numero = await genererNumeroFacture(client);
     const statut = a_credit ? 'non_payee' : 'payee';
 
     // 1) Entete de facture (montant a 0, on le calcule a la fin)
     const factureRes = await client.query(
-      `INSERT INTO facture (numero, client_id, user_id, a_credit, statut)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO facture (numero, client_id, user_id, a_credit, statut, remise)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id`,
-      [numero, client_id, user_id, a_credit, statut]
+      [numero, client_id, user_id, a_credit, statut, remise]
     );
     const factureId = factureRes.rows[0].id;
 
@@ -97,16 +107,15 @@ router.post('/', async (req, res) => {
       );
     }
 
-    // 3) Montant total calcule a partir des lignes (la base fait foi, pas de souci d'arrondi)
+    // 3) Montant total = SUM des lignes * (1 - remise/100), calcule par PostgreSQL
     const totalRes = await client.query(
       `UPDATE facture
-          SET montant_total = (
-            SELECT COALESCE(SUM(sous_total), 0)
-              FROM ligne_facture
-             WHERE facture_id = $1
-          )
+          SET montant_total = ROUND(
+            (SELECT COALESCE(SUM(sous_total), 0) FROM ligne_facture WHERE facture_id = $1)
+            * (1 - remise / 100.0)
+          , 3)
         WHERE id = $1
-        RETURNING numero, montant_total, statut`,
+        RETURNING numero, montant_total, statut, remise`,
       [factureId]
     );
 
@@ -114,7 +123,7 @@ router.post('/', async (req, res) => {
     res.status(201).json({ id: factureId, ...totalRes.rows[0] });
   } catch (e) {
     await client.query('ROLLBACK'); // tout annuler en cas de probleme
-    res.status(400).json({ erreur: e.message });
+    res.status(400).json({ erreur: traduitErreur(e) });
   } finally {
     client.release(); // toujours rendre la connexion au pool
   }

@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
+import { exigerRole } from '../middleware/auth.js';
+import { traduitErreur } from '../utils/erreurPg.js';
 
 const router = Router();
 
@@ -11,7 +13,7 @@ router.get('/', async (req, res) => {
     );
     res.json(rows);
   } catch (e) {
-    res.status(500).json({ erreur: e.message });
+    res.status(500).json({ erreur: traduitErreur(e) });
   }
 });
 
@@ -25,7 +27,7 @@ router.get('/:id', async (req, res) => {
     if (rows.length === 0) return res.status(404).json({ erreur: 'Client introuvable' });
     res.json(rows[0]);
   } catch (e) {
-    res.status(500).json({ erreur: e.message });
+    res.status(500).json({ erreur: traduitErreur(e) });
   }
 });
 
@@ -44,7 +46,7 @@ router.post('/', async (req, res) => {
     );
     res.status(201).json(rows[0]);
   } catch (e) {
-    res.status(400).json({ erreur: e.message });
+    res.status(400).json({ erreur: traduitErreur(e) });
   }
 });
 
@@ -70,17 +72,17 @@ router.put('/:id', async (req, res) => {
     }
     res.json(rows[0]);
   } catch (e) {
-    res.status(400).json({ erreur: e.message });
+    res.status(400).json({ erreur: traduitErreur(e) });
   }
 });
 
-// DELETE /api/clients/:id  ->  suppression douce (on desactive, on n'efface jamais)
-router.delete('/:id', async (req, res) => {
+// DELETE /api/clients/:id  ->  suppression douce (on desactive, on n'efface jamais) — gerant uniquement
+router.delete('/:id', exigerRole('gerant'), async (req, res) => {
   try {
     await pool.query('UPDATE client SET actif = FALSE WHERE id = $1', [req.params.id]);
     res.json({ ok: true });
   } catch (e) {
-    res.status(500).json({ erreur: e.message });
+    res.status(500).json({ erreur: traduitErreur(e) });
   }
 });
 
@@ -94,76 +96,127 @@ router.get('/:id/solde', async (req, res) => {
     if (rows.length === 0) return res.status(404).json({ erreur: 'Client introuvable ou aucun credit' });
     res.json(rows[0]);
   } catch (e) {
-    res.status(500).json({ erreur: e.message });
+    res.status(500).json({ erreur: traduitErreur(e) });
   }
 });
 
-// GET /api/clients/:id/factures  ->  factures a credit non entierement payees (carnet de credit)
+// GET /api/clients/:id/factures  ->  factures a credit avec reste du calcule par FIFO sur le total paye
+// On recalcule dynamiquement car certains paiements anciens peuvent etre globaux (facture_id NULL).
 router.get('/:id/factures', async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, numero, montant_total, statut, cree_le
-         FROM facture
-        WHERE client_id = $1
-          AND a_credit = TRUE
-          AND statut <> 'payee'
-        ORDER BY cree_le DESC`,
+      `WITH factures_ord AS (
+         SELECT
+           f.id,
+           f.numero,
+           f.montant_total,
+           f.cree_le,
+           COALESCE(SUM(f.montant_total) OVER (
+             ORDER BY f.cree_le ASC
+             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+           ), 0) AS cumul_avant
+         FROM facture f
+         WHERE f.client_id = $1
+           AND f.a_credit = TRUE
+       ),
+       total_paye AS (
+         SELECT COALESCE(SUM(montant), 0) AS val
+         FROM paiement_credit
+         WHERE client_id = $1
+       )
+       SELECT
+         fo.id,
+         fo.numero,
+         fo.montant_total,
+         fo.cree_le,
+         GREATEST(fo.montant_total - GREATEST(tp.val - fo.cumul_avant, 0::numeric), 0::numeric) AS reste_du,
+         CASE
+           WHEN GREATEST(tp.val - fo.cumul_avant, 0::numeric) >= fo.montant_total THEN 'payee'
+           WHEN GREATEST(tp.val - fo.cumul_avant, 0::numeric) > 0                THEN 'partiellement_payee'
+           ELSE 'non_payee'
+         END AS statut
+       FROM factures_ord fo
+       CROSS JOIN total_paye tp
+       WHERE GREATEST(fo.montant_total - GREATEST(tp.val - fo.cumul_avant, 0::numeric), 0::numeric) > 0
+       ORDER BY fo.cree_le ASC`,
       [req.params.id]
     );
     res.json(rows);
   } catch (e) {
-    res.status(500).json({ erreur: e.message });
+    res.status(500).json({ erreur: traduitErreur(e) });
   }
 });
 
-// POST /api/clients/:id/paiements  ->  enregistrer un paiement de credit
+// POST /api/clients/:id/paiements  ->  enregistrer un paiement (distribution FIFO : plus ancienne facture d'abord)
 router.post('/:id/paiements', async (req, res) => {
-  const { montant, facture_id = null, user_id = null } = req.body;
-  if (!montant || Number(montant) <= 0) {
-    return res.status(400).json({ erreur: 'Le montant doit etre un nombre positif.' });
+  const { montant, user_id = null } = req.body;
+  const montantMillimes = Math.round(Number(montant) * 1000);
+  if (!montantMillimes || montantMillimes <= 0) {
+    return res.status(400).json({ erreur: 'Le montant doit être un nombre positif.' });
   }
 
-  const client = await pool.connect();
+  const conn = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await conn.query('BEGIN');
 
-    // a) Inserer le paiement
-    const paiementRes = await client.query(
-      `INSERT INTO paiement_credit (client_id, facture_id, montant, user_id)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [req.params.id, facture_id, montant, user_id]
+    // Verrouiller et recuperer les factures non entierement payees, de la plus ancienne a la plus recente
+    const { rows: factures } = await conn.query(
+      `SELECT
+         f.id,
+         f.montant_total,
+         COALESCE((
+           SELECT SUM(p.montant)
+             FROM paiement_credit p
+            WHERE p.facture_id = f.id
+         ), 0) AS total_deja_paye
+       FROM facture f
+       WHERE f.client_id = $1
+         AND f.a_credit = TRUE
+         AND f.statut <> 'payee'
+       ORDER BY f.cree_le ASC
+       FOR UPDATE OF f`,
+      [req.params.id]
     );
-    const paiement = paiementRes.rows[0];
 
-    let factureMAJ = null;
+    let restantMillimes = montantMillimes;
+    const facturesMAJ = [];
 
-    // b) Si une facture est precisee, recalculer son statut en SQL
-    if (facture_id) {
-      const statutRes = await client.query(
-        `UPDATE facture
-            SET statut = CASE
-              WHEN (
-                SELECT COALESCE(SUM(montant), 0)
-                  FROM paiement_credit
-                 WHERE facture_id = $1
-              ) >= montant_total THEN 'payee'
-              ELSE 'partiellement_payee'
-            END
-          WHERE id = $1
-          RETURNING id, numero, montant_total, statut`,
-        [facture_id]
+    for (const facture of factures) {
+      if (restantMillimes <= 0) break;
+
+      const totalMillimes   = Math.round(Number(facture.montant_total)   * 1000);
+      const dejaPayeMillimes = Math.round(Number(facture.total_deja_paye) * 1000);
+      const resteMillimes   = totalMillimes - dejaPayeMillimes;
+
+      if (resteMillimes <= 0) continue;
+
+      const appliquéMillimes = Math.min(restantMillimes, resteMillimes);
+      restantMillimes -= appliquéMillimes;
+
+      const montantInsere = (appliquéMillimes / 1000).toFixed(3);
+      const statut = appliquéMillimes >= resteMillimes ? 'payee' : 'partiellement_payee';
+
+      await conn.query(
+        `INSERT INTO paiement_credit (client_id, facture_id, montant, user_id)
+         VALUES ($1, $2, $3, $4)`,
+        [req.params.id, facture.id, montantInsere, user_id]
       );
-      factureMAJ = statutRes.rows[0] ?? null;
+
+      await conn.query(
+        `UPDATE facture SET statut = $1 WHERE id = $2`,
+        [statut, facture.id]
+      );
+
+      facturesMAJ.push({ id: facture.id, statut, montant_applique: montantInsere });
     }
 
-    await client.query('COMMIT');
-    res.status(201).json({ paiement, facture: factureMAJ });
+    await conn.query('COMMIT');
+    res.status(201).json({ ok: true, factures: facturesMAJ });
   } catch (e) {
-    await client.query('ROLLBACK');
-    res.status(400).json({ erreur: e.message });
+    await conn.query('ROLLBACK');
+    res.status(400).json({ erreur: traduitErreur(e) });
   } finally {
-    client.release();
+    conn.release();
   }
 });
 
